@@ -1,0 +1,145 @@
+body {
+    margin: 0;
+    padding: 0;
+    background: #050505;
+    color: #d0faff;
+    font-family: monospace;
+    overflow-x: hidden;
+}
+
+/* ------------------------------------------------------------
+   CONTROL BAR
+------------------------------------------------------------ */
+#controls {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 12px 16px;
+    background: #0b0b0b;
+    border-bottom: 2px solid #0f1f2f;
+}
+
+/* ------------------------------------------------------------
+   ICON BUTTONS
+------------------------------------------------------------ */
+.icon-btn {
+    background: #0d0d0d;
+    border: 1px solid #1a3a4a;
+    padding: 8px 12px;
+    cursor: pointer;
+    transition: border-color 0.15s linear, background 0.15s linear, color 0.15s linear;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #7cdcff;
+    font-weight: 600;
+    letter-spacing: 0.3px;
+}
+
+.icon-btn:hover {
+    background: #112233;
+    border-color: #2fc7ff;
+    color: #00eaff;
+}
+
+#controls label {
+    font-size: 14px;
+    color: #7cdcff;
+}
+
+/* ------------------------------------------------------------
+  SLIDER — CIRCLE THUMB
+------------------------------------------------------------ */
+.futuristic-slider {
+    -webkit-appearance: none;
+    width: 180px;
+    height: 4px;
+    background: linear-gradient(90deg, #00eaff, #00ff9c);
+    border-radius: 2px;
+    outline: none;
+    cursor: pointer;
+}
+
+.futuristic-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 18px;
+    height: 18px;
+    background: #00eaff;
+    border-radius: 50%;
+    border: 2px solid #00ff9c;
+    box-shadow: 0 0 8px #00eaff;
+    cursor: pointer;
+}
+
+/* ------------------------------------------------------------
+   TAB INPUT
+------------------------------------------------------------ */
+#tab-input {
+    width: 100%;
+    height: 180px;
+    background: #000;
+    color: #00ffcc;
+    border: none;
+    outline: none;
+    resize: none;
+    padding: 14px;
+    font-family: monospace;
+    font-size: 15px;
+    border-bottom: 2px solid #0f1f2f;
+}
+
+/* ------------------------------------------------------------
+   TAB CONTAINER
+------------------------------------------------------------ */
+#tab-container {
+    padding: 20px;
+}
+
+/* ------------------------------------------------------------
+   ASCII BLOCK
+------------------------------------------------------------ */
+.ascii-block {
+    background: #000;
+    color: #00eaff;
+    padding: 12px;
+    margin-bottom: 24px;
+    font-family: monospace;
+    font-size: 16px;
+    line-height: 18px;
+    white-space: pre;
+    letter-spacing: 0px;
+    border: 1px solid #0f1f2f;
+    position: relative;
+}
+
+/* ------------------------------------------------------------
+   PLAY LINE
+------------------------------------------------------------ */
+#play-line {
+    position: absolute;
+    width: 2px;
+    background: #00eaff;
+    box-shadow: 0 0 10px #00eaff;
+    display: none;
+    pointer-events: none;
+}
+
+/* ------------------------------------------------------------
+   SCROLLBAR
+------------------------------------------------------------ */
+::-webkit-scrollbar {
+    width: 10px;
+}
+
+::-webkit-scrollbar-track {
+    background: #0d0d0d;
+}
+
+::-webkit-scrollbar-thumb {
+    background: #222;
+    border: 2px solid #0d0d0d;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: #333;
+}
