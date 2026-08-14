@@ -7,6 +7,9 @@
 </head>
 <body>
 
+    <!-- ============================
+         CONTROL BAR
+    ============================= -->
     <div id="controls">
 
         <button id="load-btn" class="icon-btn">Load Tab</button>
@@ -27,8 +30,26 @@
 
     </div>
 
+    <!-- ============================
+         TAB INPUT
+    ============================= -->
     <textarea id="tab-input"></textarea>
+
+    <!-- ============================
+         TAB DISPLAY
+    ============================= -->
     <div id="tab-container"></div>
+
+    <!-- ============================
+         PLAYLINE (vertical bar)
+    ============================= -->
+    <div id="play-line" style="
+        position:absolute;
+        width:2px;
+        background:#ff4444;
+        display:none;
+        z-index:9999;
+    "></div>
 
     <script src="app.js"></script>
 </body>

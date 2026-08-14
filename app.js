@@ -1,3 +1,22 @@
+let loadedGrids = [];
+
+// Playback state
+let playLine = {
+    block: 0,
+    column: 0,
+    playing: false,
+    flow: 120,
+    timer: null
+};
+
+// Playline DOM element (vertical bar)
+const playLineEl = document.getElementById("play-line");
+
+
+/* ============================================================
+   SOUND ENGINE
+   ============================================================ */
+
 // Create Audio Context
 const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
 
@@ -7,7 +26,7 @@ masterGain.gain.value = 0.9;
 masterGain.connect(audioCtx.destination);
 
 // ============================================================
-// GUITAR STRING ORDER
+// REAL GUITAR STRING ORDER (1–6)
 // ============================================================
 const tuning = [
     64, // string 1: high E
@@ -65,10 +84,108 @@ function getFrequency(stringNum, fret) {
     return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
-// ============================================================
-// Sound Engine (Stereo + Delay + EQ + Saturation + Bass)
-// ============================================================
-function playUnifiedSound(freqStart, freqEnd = null, vibratoHz = null, gainBoost = 1.0) {
+/* ============================================================
+   NEW MODULE — FIXED WAH FILTER (COCKED-WAH TONE)
+   ============================================================ */
+
+function createFixedWahFilter() {
+    const wah = audioCtx.createBiquadFilter();
+    wah.type = "bandpass";
+    wah.frequency.value = 1450;   // cocked-wah sweet spot
+    wah.Q.value = 3.5;
+    return wah;
+}
+
+/* ============================================================
+   NEW MODULE — SOFT PALM MUTE FILTER
+   ============================================================ */
+
+function createPalmMuteFilter() {
+    const pm = audioCtx.createBiquadFilter();
+    pm.type = "lowpass";
+    pm.frequency.value = 900;     // soft clean mute
+    pm.Q.value = 0.7;
+    return pm;
+}
+
+/* ============================================================
+   NEW MODULE — SOFT ELECTRIC PINCH HARMONIC TONE
+   ============================================================ */
+
+function applyPinchHarmonicTone(freq) {
+    return freq * 2.05; // slight brightness, soft electric harmonic
+}
+
+/* ============================================================
+   NEW MODULE — SHRED NOISE GENERATOR
+   ============================================================ */
+
+function playShredNoise() {
+    const now = audioCtx.currentTime;
+
+    const bufferSize = 2048;
+    const noise = audioCtx.createScriptProcessor(bufferSize, 1, 1);
+
+    noise.onaudioprocess = function(e) {
+        const out = e.outputBuffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+            out[i] = (Math.random() * 2 - 1) * 0.35;
+        }
+    };
+
+    const gain = audioCtx.createGain();
+    gain.gain.setValueAtTime(0.6, now);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.25);
+
+    noise.connect(gain);
+    gain.connect(masterGain);
+
+    setTimeout(() => noise.disconnect(), 300);
+}
+
+/* ============================================================
+   INSTANT CHORD ENGINE
+   ============================================================ */
+
+function playChordInstant(stringFrets) {
+    for (const sf of stringFrets) {
+        playUnifiedSound(getFrequency(sf.string, sf.fret), null, null, 1.0);
+    }
+}
+
+/* ============================================================
+   STACKED FRETS (FAST SEQUENCE 4 → 2 → 0)
+   ============================================================ */
+function playStackedFrets(stringNum, frets) {
+    if (!Array.isArray(frets) || frets.length === 0) {
+        console.warn("Invalid stacked frets:", frets);
+        return;
+    }
+
+    let delay = 0;
+    for (const f of frets) {
+        setTimeout(() => {
+            playNormal(stringNum, f);
+        }, delay);
+        delay += 65;
+    }
+}
+
+/* ============================================================
+   PICKUP TONE SHIFT (NECK PICKUP)
+   ============================================================ */
+
+function applyNeckPickupTone(filterNode) {
+    filterNode.type = "lowshelf";
+    filterNode.frequency.value = 300;
+    filterNode.gain.value = 4;
+}
+
+/* ============================================================
+   Unified Sound Engine (Stereo + Delay + EQ + Saturation + Bass)
+   ============================================================ */
+
+function playUnifiedSound(freqStart, freqEnd = null, vibratoHz = null, gainBoost = 1.0, extraFilter = null) {
     const now = audioCtx.currentTime;
 
     // Oscillators (Clean + Nylon + Piano)
@@ -105,14 +222,14 @@ function playUnifiedSound(freqStart, freqEnd = null, vibratoHz = null, gainBoost
         vibrato.stop(now + 1.3);
     }
 
-    // Envelope (LOUDER + SOFTER)
+    // Envelope
     const gainNode = audioCtx.createGain();
     gainNode.gain.setValueAtTime(0, now);
     gainNode.gain.linearRampToValueAtTime(1.6 * gainBoost, now + envelope.attack);
     gainNode.gain.linearRampToValueAtTime(1.2 * gainBoost, now + envelope.attack + envelope.decay);
     gainNode.gain.linearRampToValueAtTime(0, now + envelope.attack + envelope.decay + envelope.release);
 
-    // EQ (Bass + Mid + Treble)
+    // EQ Chain
     const bassEQ = audioCtx.createBiquadFilter();
     bassEQ.type = "lowshelf";
     bassEQ.frequency.value = 180;
@@ -149,6 +266,9 @@ function playUnifiedSound(freqStart, freqEnd = null, vibratoHz = null, gainBoost
     const reverb = audioCtx.createConvolver();
     reverb.buffer = makeReverbBuffer(audioCtx, 0.28);
 
+    // Extra filter (palm mute, wah, pickup tone)
+    let extra = extraFilter || null;
+
     // Connect chain
     oscClean.connect(gainNode);
     oscNylon.connect(gainNode);
@@ -157,7 +277,14 @@ function playUnifiedSound(freqStart, freqEnd = null, vibratoHz = null, gainBoost
     gainNode.connect(bassEQ);
     bassEQ.connect(midEQ);
     midEQ.connect(trebleEQ);
-    trebleEQ.connect(saturation);
+
+    if (extra) {
+        trebleEQ.connect(extra);
+        extra.connect(saturation);
+    } else {
+        trebleEQ.connect(saturation);
+    }
+
     saturation.connect(stereo);
 
     stereo.connect(delay);
@@ -180,9 +307,9 @@ function playUnifiedSound(freqStart, freqEnd = null, vibratoHz = null, gainBoost
     oscPiano.stop(stopTime);
 }
 
-// ============================================================
-// Reverb Generator
-// ============================================================
+/* ============================================================
+   Reverb Generator
+   ============================================================ */
 function makeReverbBuffer(ctx, length) {
     const rate = ctx.sampleRate;
     const buffer = ctx.createBuffer(2, rate * length, rate);
@@ -197,18 +324,18 @@ function makeReverbBuffer(ctx, length) {
     return buffer;
 }
 
-// ============================================================
-// Main Note Playback
-// ============================================================
+/* ============================================================
+   Main Note Playback
+   ============================================================ */
 function playNote(stringNum, fret, gainBoost = 1.0) {
     const freq = getFrequency(stringNum, fret);
     const boost = soundTypes[currentSoundType].gainBoost * gainBoost;
     playUnifiedSound(freq, null, null, boost);
 }
 
-// ============================================================
-// Sound Type Switching
-// ============================================================
+/* ============================================================
+   Sound Type Switching
+   ============================================================ */
 function setSoundType(type) {
     if (soundTypes[type]) {
         currentSoundType = type;
@@ -216,70 +343,268 @@ function setSoundType(type) {
         if (btn) btn.textContent = type.replace("_", " ");
     }
 }
-
 /* ============================================================
-   TECHNIQUE ENGINE
+   PART 2 — TECHNIQUE ENGINE (FULL SAFE VERSION)
    ============================================================ */
 
+// Hammer-on
 function playHammerOn(stringNum, fromFret, toFret) {
+    if (!Number.isFinite(fromFret) || !Number.isFinite(toFret)) return;
     playUnifiedSound(getFrequency(stringNum, fromFret), null, null, 1.2);
-    setTimeout(() => playUnifiedSound(getFrequency(stringNum, toFret), null, null, 1.8), 60);
+    setTimeout(() => {
+        playUnifiedSound(getFrequency(stringNum, toFret), null, null, 1.8);
+    }, 55);
 }
 
+// Pull-off
 function playPullOff(stringNum, fromFret, toFret) {
+    if (!Number.isFinite(fromFret) || !Number.isFinite(toFret)) return;
     playUnifiedSound(getFrequency(stringNum, fromFret), null, null, 1.8);
-    setTimeout(() => playUnifiedSound(getFrequency(stringNum, toFret), null, null, 1.2), 60);
+    setTimeout(() => {
+        playUnifiedSound(getFrequency(stringNum, toFret), null, null, 1.2);
+    }, 55);
 }
 
+// Hammer/Pull sequence
+function playHammerPullSequence(stringNum, frets) {
+    if (!Array.isArray(frets) || frets.length < 2) {
+        console.warn("Invalid hammer/pull sequence:", frets);
+        return;
+    }
+
+    let delay = 0;
+    for (let i = 0; i < frets.length - 1; i++) {
+        const from = frets[i];
+        const to = frets[i + 1];
+
+        if (!Number.isFinite(from) || !Number.isFinite(to)) continue;
+
+        setTimeout(() => {
+            if (to > from) playHammerOn(stringNum, from, to);
+            else playPullOff(stringNum, from, to);
+        }, delay);
+
+        delay += 65;
+    }
+}
+
+// Bend
 function playBend(stringNum, fret, semitones = 1) {
+    if (!Number.isFinite(fret)) return;
     const base = getFrequency(stringNum, fret);
     const target = base * Math.pow(2, semitones / 12);
     playUnifiedSound(base, target, null, 1.8);
 }
 
+// Release bend
 function playRelease(stringNum, fret, semitones = 1) {
+    if (!Number.isFinite(fret)) return;
     const base = getFrequency(stringNum, fret);
     const start = base * Math.pow(2, semitones / 12);
     playUnifiedSound(start, base, null, 1.8);
 }
 
+// Bend + Release
+function playBendRelease(stringNum, bendFret, releaseFret) {
+    if (!Number.isFinite(bendFret) || !Number.isFinite(releaseFret)) return;
+    playBend(stringNum, bendFret, 1);
+    setTimeout(() => playRelease(stringNum, releaseFret, 1), 180);
+}
+
+// Slide
 function playSlide(stringNum, fromFret, toFret) {
+    if (!Number.isFinite(fromFret) || !Number.isFinite(toFret)) return;
     const start = getFrequency(stringNum, fromFret);
     const end = getFrequency(stringNum, toFret);
     playUnifiedSound(start, end, null, 1.8);
 }
 
+// Ghost note
 function playGhost(stringNum, fret) {
-    playUnifiedSound(getFrequency(stringNum, fret), null, null, 0.8);
+    if (!Number.isFinite(fret)) return;
+    playUnifiedSound(getFrequency(stringNum, fret), null, null, 0.6);
 }
 
-function playHarmonic(stringNum, fret) {
+// Natural harmonic
+function playNaturalHarmonic(stringNum, fret) {
+    if (!Number.isFinite(fret)) return;
     playUnifiedSound(getFrequency(stringNum, fret) * 2, null, null, 1.4);
 }
 
+// Pinch harmonic
+function playPinchHarmonic(stringNum, fret) {
+    if (!Number.isFinite(fret)) return;
+    const freq = getFrequency(stringNum, fret);
+    const phFreq = applyPinchHarmonicTone(freq);
+    playUnifiedSound(phFreq, null, null, 1.5);
+}
+
+// Vibrato
 function playVibrato(stringNum, fret) {
+    if (!Number.isFinite(fret)) return;
     playUnifiedSound(getFrequency(stringNum, fret), null, 6, 1.8);
 }
 
-function playHold(stringNum, fret) {
-    playUnifiedSound(getFrequency(stringNum, fret), null, null, 1.8);
+// Long vibrato
+function playVibratoSustain(stringNum, fret) {
+    if (!Number.isFinite(fret)) return;
+    playUnifiedSound(getFrequency(stringNum, fret), null, 6, 2.0);
 }
 
+// HOLD sustain
+function playHold(stringNum, fret) {
+    if (!Number.isFinite(fret)) return;
+    playUnifiedSound(getFrequency(stringNum, fret), null, null, 2.0);
+}
+
+// Palm mute
+function playPalmMute(stringNum, fret) {
+    if (!Number.isFinite(fret)) return;
+    const pm = createPalmMuteFilter();
+    playUnifiedSound(getFrequency(stringNum, fret), null, null, 1.0, pm);
+}
+
+// Wah
+function playWah(stringNum, fret) {
+    if (!Number.isFinite(fret)) return;
+    const wah = createFixedWahFilter();
+    playUnifiedSound(getFrequency(stringNum, fret), null, null, 1.0, wah);
+}
+
+// Pickup tone
+function playPickupTone(stringNum, fret) {
+    if (!Number.isFinite(fret)) return;
+    const filter = audioCtx.createBiquadFilter();
+    applyNeckPickupTone(filter);
+    playUnifiedSound(getFrequency(stringNum, fret), null, null, 1.0, filter);
+}
+
+// Shred noise
+function playShred() {
+    playShredNoise();
+}
+
+// Stacked frets
+function playStacked(stringNum, frets) {
+    if (!Array.isArray(frets)) return;
+    playStackedFrets(stringNum, frets);
+}
+
+// Instant chord
+function playChord(stringFrets) {
+    if (!Array.isArray(stringFrets)) return;
+    playChordInstant(stringFrets);
+}
+
+/* ============================================================
+   MASTER TECHNIQUE DISPATCHER
+   ============================================================ */
+
 function playTechniqueBlock(stringNum, fret, tech, meta) {
+
+        const safeFret =
+        Number.isFinite(fret) ? fret :
+        Number.isFinite(meta?.fret) ? meta.fret :
+        Number.isFinite(meta?.from) ? meta.from :
+        Number.isFinite(meta?.to) ? meta.to :
+        null;
+
+    if (tech !== "shred" && tech !== "stacked" && tech !== "chord") {
+        if (!Number.isFinite(safeFret)) {
+            console.warn("Technique skipped due to invalid fret:", tech, meta);
+            return;
+        }
+    }
+
     switch (tech) {
-        case "hammer": playHammerOn(stringNum, meta.from, meta.to); break;
-        case "pull": playPullOff(stringNum, meta.from, meta.to); break;
-        case "bend": playBend(stringNum, fret, meta.semitones || 1); break;
-        case "release": playRelease(stringNum, fret, meta.semitones || 1); break;
+
+        case "hammer":
+            playHammerOn(stringNum, meta.from, meta.to);
+            break;
+
+        case "pull":
+            playPullOff(stringNum, meta.from, meta.to);
+            break;
+
+        case "hammerPullSeq":
+            playHammerPullSequence(stringNum, meta.sequence);
+            break;
+
+        case "bend":
+            playBend(stringNum, safeFret, meta.semitones || 1);
+            break;
+
+        case "release":
+            playRelease(stringNum, safeFret, meta.semitones || 1);
+            break;
+
+        case "bendRelease":
+            playBendRelease(stringNum, meta.bendFret, meta.releaseFret);
+            break;
+
         case "slideUp":
-        case "slideDown": playSlide(stringNum, meta.from, meta.to); break;
-        case "ghost": playGhost(stringNum, fret); break;
-        case "harmonic": playHarmonic(stringNum, fret); break;
-        case "vibrato": playVibrato(stringNum, fret); break;
-        case "hold": playHold(stringNum, fret); break;
-        default: playNote(stringNum, fret); break;
+        case "slideDown":
+            playSlide(stringNum, meta.from, meta.to);
+            break;
+
+        case "ghost":
+            playGhost(stringNum, safeFret);
+            break;
+
+        case "harmonic":
+            playNaturalHarmonic(stringNum, safeFret);
+            break;
+
+        case "pinch":
+            playPinchHarmonic(stringNum, safeFret);
+            break;
+
+        case "vibrato":
+            playVibrato(stringNum, safeFret);
+            break;
+
+        case "vibratoLong":
+            playVibratoSustain(stringNum, safeFret);
+            break;
+
+        case "hold":
+            playHold(stringNum, safeFret);
+            break;
+
+        case "palmMute":
+            playPalmMute(stringNum, safeFret);
+            break;
+
+        case "wah":
+            playWah(stringNum, safeFret);
+            break;
+
+        case "pickupTone":
+            playPickupTone(stringNum, safeFret);
+            break;
+
+        case "shred":
+            playShred();
+            break;
+
+        case "stacked":
+            playStacked(stringNum, meta.frets);
+            break;
+
+        case "chord":
+            playChord(meta.stringFrets);
+            break;
+
+        default:
+            playNote(stringNum, safeFret);
+            break;
     }
 }
+
+
+/* ============================================================
+   FIND PREVIOUS FRET IN COLUMN (for slides, hammer, pull)
+   ============================================================ */
 
 function findPrevFretBlock(stringNum, column, grid) {
     for (let c = column - 1; c >= 0; c--) {
@@ -290,25 +615,181 @@ function findPrevFretBlock(stringNum, column, grid) {
 }
 
 /* ============================================================
-   ASCII PARSER + GRID + ASCII RENDERER
+   DIAGNOSTIC PARSER
    ============================================================ */
 
+function debug(msg) {
+    console.log("%c[DEBUG] " + msg, "color:#00e1ff;font-weight:bold;");
+}
+
+/* ============================================================
+   UNIVERSAL CLEANER
+   ============================================================ */
+function cleanTabText(raw) {
+    debug("Cleaning raw text...");
+
+    return raw
+        // Remove page numbers like "Page 1/10"
+        .replace(/Page\s+\d+\/\d+/gi, "")
+
+        // Remove Guitar Pro track labels (gtr1, gtr2, etc.)
+        .replace(/gtr\d+/gi, "")
+
+        // Normalize repeat markers
+        .replace(/\|\:/g, "|")
+        .replace(/\:\|/g, "|")
+
+        // Remove trailing spaces
+        .replace(/[ \t]+$/gm, "");
+}
+
+/* ============================================================
+   UNIVERSAL TAB LINE DETECTOR
+   ============================================================ */
+function isTabLine(line) {
+      return (
+        /^([eEbBgGdDaA][bB]?)\|/.test(line) ||   
+        /^\|[-0-9hpbs~\\/]+/.test(line)         
+    );
+}
+
+
+/* ============================================================
+   UNIVERSAL TAB PARSER
+   ============================================================ */
 function parseTab(rawText) {
-    const lines = rawText.split("\n").map(l => l.trimEnd());
+    const cleaned = cleanTabText(rawText);
+    const lines = cleaned.split("\n").map(l => l.trim());
+
     const blocks = [];
     let current = [];
 
     for (let line of lines) {
-        if (line.includes("|") && /^[eBGDAE]/.test(line[0])) {
+
+        if (isTabLine(line)) {
             current.push(line);
-        } else {
-            if (current.length === 6) blocks.push(current);
-            current = [];
+
+            if (current.length === 6) {
+                blocks.push([...current]);
+                current = [];
+            }
+
+            continue;
+        }
+
+    }
+
+    return blocks;
+}
+
+/* ============================================================
+   PARSE BLOCK → GRID
+   ============================================================ */
+function splitFrets(numStr) {
+    // Split multi-digit numbers into valid frets (0–24)
+    const result = [];
+    let i = 0;
+
+    while (i < numStr.length) {
+        // Try 2-digit fret first
+        if (i + 1 < numStr.length) {
+            const two = parseInt(numStr.substring(i, i + 2));
+            if (two <= 24) {
+                result.push(two);
+                i += 2;
+                continue;
+            }
+        }
+
+        // Fallback to 1-digit fret
+        const one = parseInt(numStr[i]);
+        result.push(one);
+        i++;
+    }
+
+    return result;
+}
+
+
+
+/* ============================================================
+   MULTI-BLOCK PARSER
+   ============================================================ */
+function parseMultiBlocks(rawText) {
+    debug("parseMultiBlocks called.");
+    const blocks = parseTab(rawText);
+
+    debug("Converting blocks to grids...");
+    const grids = blocks.map(block => blockToGrid(block));
+
+    debug("Total grids: " + grids.length);
+    return grids;
+}
+
+/* ============================================================
+   TECHNIQUE DETECTION HELPERS
+   ============================================================ */
+
+function detectHammerPullSequence(str) {
+    const seq = [];
+    let num = "";
+
+    for (let i = 0; i < str.length; i++) {
+        const ch = str[i];
+
+        if (/\d/.test(ch)) {
+            num += ch;
+            continue;
+        }
+
+        if (num.length > 0) {
+            seq.push(parseInt(num));
+            num = "";
         }
     }
 
-    if (current.length === 6) blocks.push(current);
-    return blocks;
+    if (num.length > 0) seq.push(parseInt(num));
+
+    return seq.length >= 2 ? seq : null;
+}
+
+function detectStackedFrets(str) {
+    if (/^\d{3}$/.test(str)) {
+        return str.split("").map(n => parseInt(n));
+    }
+    return null;
+}
+
+function detectBendRelease(str) {
+    const match = str.match(/b(\d+)b(\d+)/);
+    if (!match) return null;
+    return {
+        bendFret: parseInt(match[1]),
+        releaseFret: parseInt(match[2])
+    };
+}
+
+/* ============================================================
+   BLOCK → GRID PARSER 
+   ============================================================ */
+
+function splitFrets(numStr) {
+    const result = [];
+    let i = 0;
+
+    while (i < numStr.length) {
+        if (i + 1 < numStr.length) {
+            const two = parseInt(numStr.substring(i, i + 2));
+            if (two <= 24) {
+                result.push(two);
+                i += 2;
+                continue;
+            }
+        }
+        result.push(parseInt(numStr[i]));
+        i++;
+    }
+    return result;
 }
 
 function blockToGrid(blockLines) {
@@ -324,52 +805,217 @@ function blockToGrid(blockLines) {
         let col = 0;
 
         for (let i = 0; i < content.length; i++) {
-            const ch = content[i];
+            let ch = content[i];
 
+            /* ============================================================
+               PARENTHESIS NOTES ( (15) )
+               ============================================================ */
+            if (ch === "(") {
+                let num = "";
+                let j = i + 1;
+                while (j < content.length && /\d/.test(content[j])) {
+                    num += content[j++];
+                }
+                if (content[j] === ")") {
+                    const frets = splitFrets(num);
+                    for (const f of frets) {
+                        grid[s][col++] = { fret: f, technique: "normal" };
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+
+            /* ============================================================
+               MULTI-DIGIT FRETS (WITH SPLITTING)
+               ============================================================ */
             if (/\d/.test(ch)) {
                 let num = ch;
                 while (i + 1 < content.length && /\d/.test(content[i + 1])) {
-                    num += content[i + 1];
+                    num += content[++i];
+                }
+
+                if (num.length === 3 && parseInt(num) > 24) {
+                    grid[s][col++] = {
+                        fret: null,
+                        technique: "stacked",
+                        frets: num.split("").map(n => parseInt(n))
+                    };
+                    continue;
+                }
+
+                const frets = splitFrets(num);
+                for (const f of frets) {
+                    grid[s][col++] = { fret: f, technique: "normal" };
+                }
+                continue;
+            }
+
+            /* ============================================================
+               FULL BEND (full)
+               ============================================================ */
+            if (content.slice(i, i + 4) === "full") {
+                grid[s][col++] = { fret: null, technique: "bendFull" };
+                i += 3;
+                continue;
+            }
+
+            /* ============================================================
+               HALF BEND (hb)
+               ============================================================ */
+            if (content.slice(i, i + 2) === "hb") {
+                grid[s][col++] = { fret: null, technique: "bendHalf" };
+                i += 1;
+                continue;
+            }
+
+            /* ============================================================
+               BEND RELEASE (br)
+               ============================================================ */
+            if (content.slice(i, i + 2) === "br") {
+                grid[s][col++] = { fret: null, technique: "bendRelease" };
+                i += 1;
+                continue;
+            }
+
+            /* ============================================================
+               BEND (b)
+               ============================================================ */
+            if (ch === "b") {
+                grid[s][col++] = { fret: null, technique: "bend" };
+                continue;
+            }
+
+            /* ============================================================
+               HAMMER + PULL CHAINS (h15p14)
+               ============================================================ */
+            if (ch === "h" || ch === "p") {
+                let seq = ch;
+                let j = i + 1;
+                while (j < content.length && (/\d/.test(content[j]) || content[j] === "h" || content[j] === "p")) {
+                    seq += content[j++];
+                }
+                grid[s][col++] = { fret: null, technique: "legatoChain", chain: seq };
+                i = j - 1;
+                continue;
+            }
+
+            /* ============================================================
+               SLIDE PREFIX (s14)
+               ============================================================ */
+            if (ch === "s" && /\d/.test(content[i + 1])) {
+                let num = "";
+                let j = i + 1;
+                while (j < content.length && /\d/.test(content[j])) {
+                    num += content[j++];
+                }
+                const frets = splitFrets(num);
+                grid[s][col++] = { fret: frets[0], technique: "slideUp" };
+                i = j - 1;
+                continue;
+            }
+
+            /* ============================================================
+               SLIDE SUFFIX (12s)
+               ============================================================ */
+            if (ch === "s" && /\d/.test(content[i - 1])) {
+                grid[s][col++] = { fret: null, technique: "slideUp" };
+                continue;
+            }
+
+            /* ============================================================
+               SLIDE /11 or \10
+               ============================================================ */
+            if (ch === "/" || ch === "\\") {
+                let dir = ch === "/" ? "slideUp" : "slideDown";
+                let num = "";
+                let j = i + 1;
+                while (j < content.length && /\d/.test(content[j])) {
+                    num += content[j++];
+                }
+                if (num.length > 0) {
+                    const frets = splitFrets(num);
+                    grid[s][col++] = { fret: frets[0], technique: dir };
+                    i = j - 1;
+                    continue;
+                }
+                grid[s][col++] = { fret: null, technique: dir };
+                continue;
+            }
+
+            /* ============================================================
+               LONG VIBRATO (~~~~~~)
+               ============================================================ */
+            if (ch === "~") {
+                let count = 1;
+                while (i + 1 < content.length && content[i + 1] === "~") {
+                    count++;
                     i++;
                 }
-                grid[s][col] = { fret: parseInt(num), technique: "normal" };
-                col++;
+                grid[s][col++] = {
+                    fret: null,
+                    technique: count >= 4 ? "vibratoLong" : "vibrato"
+                };
                 continue;
             }
 
-            if (ch === "h") { grid[s][col] = { fret: null, technique: "hammer" }; col++; continue; }
-            if (ch === "p") { grid[s][col] = { fret: null, technique: "pull" }; col++; continue; }
-            if (ch === "b") { grid[s][col] = { fret: null, technique: "bend" }; col++; continue; }
-            if (ch === "/") { grid[s][col] = { fret: null, technique: "slideUp" }; col++; continue; }
-            if (ch === "\\") { grid[s][col] = { fret: null, technique: "slideDown" }; col++; continue; }
-            if (ch === "~") { grid[s][col] = { fret: null, technique: "vibrato" }; col++; continue; }
-            if (ch === "x") { grid[s][col] = { fret: null, technique: "ghost" }; col++; continue; }
+            /* ============================================================
+               GHOST NOTE
+               ============================================================ */
+            if (ch === "x") {
+                grid[s][col++] = { fret: null, technique: "ghost" };
+                continue;
+            }
 
-            if (ch === "N" && content[i + 1] === "H") {
-                grid[s][col] = { fret: null, technique: "harmonic" };
+            /* ============================================================
+               NATURAL HARMONIC (NH)
+               ============================================================ */
+            if (content.slice(i, i + 2) === "NH") {
+                grid[s][col++] = { fret: null, technique: "harmonic" };
                 i++;
-                col++;
                 continue;
             }
 
-            if (ch === "H" && content[i + 1] === "O" && content[i + 2] === "L" && content[i + 3] === "D") {
-                grid[s][col] = { fret: null, technique: "hold" };
+            /* ============================================================
+               PINCH HARMONIC (PH)
+               ============================================================ */
+            if (content.slice(i, i + 2) === "PH") {
+                grid[s][col++] = { fret: null, technique: "pinch" };
+                i++;
+                continue;
+            }
+
+            /* ============================================================
+               HOLD
+               ============================================================ */
+            if (content.slice(i, i + 4) === "HOLD") {
+                grid[s][col++] = { fret: null, technique: "hold" };
                 i += 3;
-                col++;
                 continue;
             }
 
-            grid[s][col] = null;
-            col++;
+            /* ============================================================
+               DEFAULT EMPTY CELL
+               ============================================================ */
+            grid[s][col++] = null;
         }
     }
 
     return grid;
 }
 
+
+/* ============================================================
+   MULTI-BLOCK PARSER
+   ============================================================ */
+
 function parseMultiBlocks(rawText) {
     return parseTab(rawText).map(block => blockToGrid(block));
 }
+
+/* ============================================================
+   ASCII RENDERER
+   ============================================================ */
 
 function gridToAscii(grid) {
     const lines = [];
@@ -387,12 +1033,21 @@ function gridToAscii(grid) {
                 case "hammer": line += "h"; break;
                 case "pull": line += "p"; break;
                 case "bend": line += "b"; break;
+                case "bendRelease": line += "b"; break;
                 case "slideUp": line += "/"; break;
                 case "slideDown": line += "\\"; break;
                 case "vibrato": line += "~"; break;
+                case "vibratoLong": line += "~~~"; break;
                 case "ghost": line += "x"; break;
                 case "harmonic": line += "NH"; break;
-                case "hold": line += "H"; break;
+                case "pinch": line += "PH"; break;
+                case "hold": line += "HOLD"; break;
+                case "palmMute": line += "PM"; break;
+                case "wah": line += "wah"; break;
+                case "pickupTone": line += "PH"; break;
+                case "shred": line += "\\\\\\\\"; break;
+                case "stacked": line += cell.frets.join(""); break;
+                case "hammerPullSeq": line += "h"; break;
                 default: line += "-"; break;
             }
         }
@@ -419,47 +1074,75 @@ function renderTab(grids, container) {
 }
 
 /* ============================================================
-   PLAYLINE ENGINE + FLOW + CLICK-TO-PLAY
+   UI + UTILITY INTEGRATION
    ============================================================ */
 
-let loadedGrids = null;
+/* ============================================================
+   DOM ELEMENTS
+   ============================================================ */
 
-const playLine = {
-    block: 0,
-    column: 0,
-    flow: 120,
-    playing: false,
-    timer: null
-};
+const tabInput = document.getElementById("tab-input");
+const loadBtn = document.getElementById("load-btn");
+const tabContainer = document.getElementById("tab-container");
 
-// Create playback line
-const playLineEl = document.createElement("div");
-playLineEl.id = "play-line";
-document.body.appendChild(playLineEl);
+const playBtn = document.getElementById("play-btn");
+const playIcon = document.getElementById("play-icon");
+const pauseIcon = document.getElementById("pause-icon");
 
-// Pixel-perfect column → X position
-function getColumnX(blockEl, col) {
-    const text = blockEl.textContent.split("\n")[0];
-    let x = 0;
+const soundTypeBtn = document.getElementById("sound-type-button");
+const flowSliderEl = document.getElementById("flow-slider");
 
-    let colCount = 0;
-    for (let i = 0; i < text.length && colCount < col; i++) {
-        const ch = text[i];
-        if (/\d/.test(ch)) {
-            let num = ch;
-            while (i + 1 < text.length && /\d/.test(text[i + 1])) {
-                num += text[++i];
-            }
-            x += num.length * 8;
-            colCount++;
-        } else {
-            x += 8;
-            colCount++;
-        }
-    }
+/* ============================================================
+   SOUND TYPE BUTTON
+   ============================================================ */
 
-    return x;
+if (soundTypeBtn) {
+    soundTypeBtn.addEventListener("click", () => {
+        const types = Object.keys(soundTypes);
+        const idx = types.indexOf(currentSoundType);
+        const next = types[(idx + 1) % types.length];
+        setSoundType(next);
+    });
 }
+
+/* ============================================================
+   LOAD TAB BUTTON
+   ============================================================ */
+
+if (loadBtn) {
+    loadBtn.addEventListener("click", () => {
+        const rawText = tabInput.value.trim();
+        if (!rawText) return;
+
+        loadedGrids = parseMultiBlocks(rawText);
+        renderTab(loadedGrids, tabContainer);
+
+        playLine.block = 0;
+        playLine.column = 0;
+        playLineEl.style.display = "none";
+    });
+}
+
+/* ============================================================
+   FLOW SLIDER
+   ============================================================ */
+
+if (flowSliderEl) {
+    flowSliderEl.value = playLine.flow;
+
+    flowSliderEl.addEventListener("input", () => {
+        playLine.flow = parseInt(flowSliderEl.value);
+
+        if (playLine.playing) {
+            clearTimeout(playLine.timer);
+            const dashTime = (60000 / playLine.flow) / 10;
+            playLine.timer = setTimeout(stepPlayLine, dashTime);
+        }
+    });
+}
+
+
+
 
 // Move play line inside ASCII block (scroll‑safe + pixel‑perfect)
 function movePlayLine() {
@@ -491,12 +1174,15 @@ function movePlayLine() {
     playLineEl.style.display = "block";
 }
 
-// Play one column
+
+
+// Play one column 
 function stepPlayLine() {
     if (!playLine.playing) return;
 
     const grid = loadedGrids[playLine.block];
 
+    // Move to next block if column ends
     if (!grid || playLine.column >= grid[0].length) {
         playLine.block++;
         playLine.column = 0;
@@ -514,40 +1200,133 @@ function stepPlayLine() {
         if (!cell) continue;
 
         const stringNum = s;
-        const fret = cell.fret;
         const tech = cell.technique || "normal";
 
-        const meta = {};
+        // Find previous fret for techniques
         const prevFret = findPrevFretBlock(stringNum, playLine.column, block);
 
-        if (tech === "hammer" || tech === "pull" || tech === "slideUp" || tech === "slideDown") {
-            meta.from = prevFret;
-            meta.to = fret;
+        // ============================================================
+        // NORMAL NOTE SAFETY
+        // ============================================================
+        if (tech === "normal") {
+
+            if (!Number.isFinite(cell.fret)) {
+                console.warn("INVALID NORMAL NOTE:", {
+                    string: s,
+                    column: playLine.column,
+                    cell
+                });
+                continue;
+            }
+
+            playNote(stringNum, cell.fret);
+            continue;
         }
 
+        // ============================================================
+        // TECHNIQUE META BUILDER
+        // ============================================================
+        const meta = {};
+
+        // Hammer / Pull / Slide
+        if (tech === "hammer" || tech === "pull" || tech === "slideUp" || tech === "slideDown") {
+            meta.from = Number.isFinite(prevFret) ? prevFret : null;
+            meta.to   = Number.isFinite(cell.to) ? cell.to :
+                        Number.isFinite(cell.fret) ? cell.fret : null;
+
+            if (!Number.isFinite(meta.from) || !Number.isFinite(meta.to)) {
+                console.warn("INVALID HAMMER/PULL/SLIDE:", {
+                    string: s,
+                    column: playLine.column,
+                    cell,
+                    meta
+                });
+                continue;
+            }
+        }
+
+        // Bend / Release
         if (tech === "bend" || tech === "release") {
+            const baseFret =
+                Number.isFinite(cell.fret) ? cell.fret :
+                Number.isFinite(cell.from) ? cell.from :
+                Number.isFinite(prevFret)  ? prevFret :
+                Number.isFinite(cell.to)   ? cell.to :
+                null;
+
+            if (!Number.isFinite(baseFret)) {
+                console.warn("INVALID BEND/RELEASE:", {
+                    string: s,
+                    column: playLine.column,
+                    cell
+                });
+                continue;
+            }
+
+            meta.fret = baseFret;
             meta.semitones = 1;
         }
 
-        if (tech === "normal") {
-            playNote(stringNum, fret);
-        } else {
-            playTechniqueBlock(stringNum, fret, tech, meta);
+        // Vibrato / Harmonic / Ghost / Pinch
+        if (tech === "vibrato" || tech === "harmonic" || tech === "ghost" || tech === "pinch") {
+            const baseFret =
+                Number.isFinite(cell.fret) ? cell.fret :
+                Number.isFinite(prevFret)  ? prevFret : null;
+
+            if (!Number.isFinite(baseFret)) {
+                console.warn("INVALID VIBRATO/HARMONIC/GHOST/PINCH:", {
+                    string: s,
+                    column: playLine.column,
+                    cell
+                });
+                continue;
+            }
+
+            meta.fret = baseFret;
         }
+
+        // ============================================================
+        // SAFE FRET RESOLUTION
+        // ============================================================
+        const safeFret =
+            Number.isFinite(meta.fret) ? meta.fret :
+            Number.isFinite(cell.fret) ? cell.fret :
+            Number.isFinite(prevFret)  ? prevFret :
+            Number.isFinite(meta.from) ? meta.from :
+            Number.isFinite(meta.to)   ? meta.to :
+            null;
+
+        if (!Number.isFinite(safeFret) &&
+            tech !== "shred" &&
+            tech !== "stacked" &&
+            tech !== "chord") {
+
+            console.warn("INVALID TECHNIQUE FRET:", {
+                string: s,
+                column: playLine.column,
+                tech,
+                cell,
+                meta
+            });
+
+            continue;
+        }
+
+        // ============================================================
+        // EXECUTE TECHNIQUE
+        // ============================================================
+        playTechniqueBlock(stringNum, safeFret, tech, meta);
     }
 
+    // Move play cursor
     movePlayLine();
     playLine.column++;
 
-        const dashTime = (60000 / playLine.flow) / 10;
+    // Timing
+    const dashTime = (60000 / playLine.flow) / 10;
     playLine.timer = setTimeout(stepPlayLine, dashTime);
 }
-// ------------------------------------------------------------
-// ELEMENTS
-// ------------------------------------------------------------
-const playBtn = document.getElementById("play-btn");
-const playIcon = document.getElementById("play-icon");
-const pauseIcon = document.getElementById("pause-icon");
+
 
 // ------------------------------------------------------------
 // Start Play (resume-safe)
@@ -592,11 +1371,28 @@ function stopPlay() {
     pauseIcon.style.display = "none";
 }
 
-// ------------------------------------------------------------
-// Play/Pause Toggle 
-// ------------------------------------------------------------
+
+/* ============================================================
+   PLAY BUTTON
+   ============================================================ */
+
+if (playBtn) {
+    playBtn.addEventListener("click", togglePlay);
+}
+
+/* ============================================================
+   SPACEBAR HOTKEY
+   ============================================================ */
+
+document.addEventListener("keydown", (e) => {
+    if (e.code === "Space") {
+        e.preventDefault();
+        togglePlay();
+    }
+});
+
 function togglePlay() {
-    if (!loadedGrids) return;
+    if (!loadedGrids.length) return;
 
     if (playLine.playing) {
         pausePlay();
@@ -605,24 +1401,11 @@ function togglePlay() {
     }
 }
 
-// ------------------------------------------------------------
-// CLICK BUTTON TO TOGGLE PLAY/PAUSE
-// ------------------------------------------------------------
-playBtn.addEventListener("click", togglePlay);
 
-// ------------------------------------------------------------
-// SPACEBAR HOTKEY — PLAY/PAUSE
-// ------------------------------------------------------------
-document.addEventListener("keydown", (e) => {
-    if (e.code === "Space") {
-        e.preventDefault();
-        togglePlay();
-    }
-});
+/* ============================================================
+   CLICK-TO-PLAY (jump + immediate play)
+   ============================================================ */
 
-// ------------------------------------------------------------
-// CLICK-TO-PLAY 
-// ------------------------------------------------------------
 document.addEventListener("click", (e) => {
     const sel = window.getSelection();
     if (!sel.rangeCount) return;
@@ -643,48 +1426,28 @@ document.addEventListener("click", (e) => {
     startPlay();
 });
 
-// ------------------------------------------------------------
-// FLOW SLIDER
-// ------------------------------------------------------------
-const flowSlider = document.getElementById("flow-slider");
+/* ============================================================
+   AUTO RESUME AUDIO CONTEXT
+   ============================================================ */
 
-if (flowSlider) {
-    flowSlider.value = playLine.flow;
-
-    flowSlider.addEventListener("input", () => {
-        playLine.flow = parseInt(flowSlider.value);
-
-        if (playLine.playing) {
-            clearTimeout(playLine.timer);
-            const dashTime = 60000 / playLine.flow;
-            playLine.timer = setTimeout(stepPlayLine, dashTime);
-        }
-    });
-}
-
-// ------------------------------------------------------------
-// Load Tab
-// ------------------------------------------------------------
-document.getElementById("load-btn").addEventListener("click", () => {
-    const rawText = document.getElementById("tab-input").value.trim();
-    if (!rawText) return;
-
-    loadedGrids = parseMultiBlocks(rawText);
-
-    const container = document.getElementById("tab-container");
-    renderTab(loadedGrids, container);
-
-    playLine.block = 0;
-    playLine.column = 0;
-});
-
-
-
-// ------------------------------------------------------------
-// Resume Audio Context on any click
-// ------------------------------------------------------------
 document.addEventListener("click", () => {
     if (audioCtx.state === "suspended") {
         audioCtx.resume();
     }
 });
+
+/* ============================================================
+   SCROLL BEHAVIOR — KEEP PLAYLINE VISIBLE
+   ============================================================ */
+
+document.addEventListener("scroll", () => {
+    if (playLine.playing) movePlayLine();
+});
+
+/* ============================================================
+   INITIAL UI STATE
+   ============================================================ */
+
+playIcon.style.display = "block";
+pauseIcon.style.display = "none";
+playLineEl.style.display = "none";
